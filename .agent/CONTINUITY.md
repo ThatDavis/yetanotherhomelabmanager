@@ -32,6 +32,11 @@ Goal: Scheduled updates with reboot orchestration, post-update verification, ema
 - [x] M3.7: Changelogs + breaking-change surface + CVE matching (Issue #32, branch feature/32-changelogs-cve-matching)
 - [x] M3.4: Email reports after jobs complete (Issue #34, branch feature/34-email-job-reports)
 
+### Milestone 6: NOC (In Progress)
+Goal: single pane of glass — SNMP device monitoring, live topology map with per-link rates, flows later (full breakdown in PLAN.md).
+- [x] NOC.1: SNMP foundation (Issue #36, branch feature/36-snmp-foundation)
+- [ ] NOC.2: Polling + counters (next)
+
 ### Open Questions
 - [ ] Minimal Proxmox API token privilege set (resolve during M1)
 - [x] Which PVE node hosts the app — resolved 2026-10-01 by design: `self` flag on Host; reboot deferral in M3.2
@@ -193,6 +198,7 @@ Goal: Scheduled updates with reboot orchestration, post-update verification, ema
 |  |    ✓ net-snmp smoke test on Node 22|  |    ✓ wire-level verification vs independent responder (GET/GETNEXT/GETBULK); caught + fixed net-snmp v1-default bug; real-hardware probe deferred — no lab device has SNMP enabled yet |
  (v2c get + walk); ✓ schema SnmpProfile/Device/DeviceInterface + migration; ✓ snmp.ts identify + vendor inference; ✓ /api/devices CRUD + TEST + IDENTIFY; ✓ Devices page; ✓ tests 6 new — server 127/127, web 12/12, biome clean; browser-verified (page, drawer, empty-state guidance) |
 | 2026-11-28 | NOC.1 real-hardware verification (USW-Pro-24-PoE @ 10.0.0.139, SNMPv3 authPriv SHA/AES — UniFi uses one password for both). Caught 2 bugs the wire responder missed: walk truncation (truthy feedCb return stops net-snmp walks; 53 ifaces → one 20-row batch, first column only) + empty vendor (UniFi reports Broadcom FASTPATH 4413, not 41112). Fixed: adapter extracted w/ void-returning feed callback, sysDescr vendor fallback; regression tests — server 130/130, web 12/12, biome clean. |
+| 2026-11-28 | Completed feature: SNMP foundation (NOC.1, PR #37, merged 2026-11-28). DoD 6 PASS / 1 WARN (no web component tests, matches convention). Hardware-verified vs USW-Pro-24-PoE (SNMPv3 SHA/AES): 53 interfaces, vendor inference, full ifTable/ifXTable walks. |
 | 2026-11-18 | Completed feature: Email job reports (M3.4, PR #35, CI green, merged 2026-11-18) — **Milestone 3 complete**. DoD all PASS (server 121/121, web 12/12, biome clean, no web changes); live-verified end-to-end (real job, dead SMTP → notify.report FAIL audited, job succeeded). |
 | 2026-11-18 | v Built: sendJobReport (notify.ts) — plain-text job report (subject [YAHLM] <kind> <status> — ok/total, failures first with output tails); hooked into finishJob for all kinds/triggers; reuses M2.3 toggle + env SMTP + transporter test seam; audited notify.report; 4 new tests (enabled/disabled/failure-shape/broken-transport) — server 121/121, web 12/12, biome clean; live-verified end-to-end (real job -> ECONNREFUSED audited, job still succeeded). |
 | 2026-11-18 | Completed feature: Changelogs + CVE matching (M3.7, PR #33, CI green, merged 2026-11-18). DoD all PASS (server 117/117, web 12/12, biome clean); browser-verified with real GHSA data (vaultwarden 1.36.0 → 15 advisories); pre-flight guard blocks risky stack UPDATE. 1 WARN: no new web component tests, matches convention. |

@@ -41,9 +41,9 @@
 - [x] **M3.4: Email reports after jobs complete** (Issue #34, branch `feature/34-email-job-reports`, PR #35) — report on every completed job via M2.3 email channel; see docs/SPEC.md §Milestone 3 — **Milestone 3 complete (2026-11-18)**
 
 ### Milestone 6: NOC (network monitoring + topology)
-**Status:** Planned (deep-plan validated 2026-11-15; starts after Milestone 3 closes — NOC.0 cleanup runs first, then M3.7 + email reports, then NOC.1)
+**Status:** In Progress (deep-plan validated 2026-11-15; NOC.1 merged 2026-11-28, NOC.2 next)
 Goal: single pane of glass — SNMP device monitoring, live topology map with per-link rates, later per-conversation flows; homelab-first, SMB-extensible data model (nullable siteId, scoped SNMP profiles), no multi-user UI.
-- [~] **NOC.1: SNMP foundation** (Issue #36, branch `feature/36-snmp-foundation`) — in progress; — SnmpProfile (v2c/v3, creds in Secret store) + Device/Interface models, device.identify step, Devices page with TEST; targets: UniFi, OPNsense/pfSense, Cisco Catalyst, MikroTik (net-snmp npm lib)
+- [x] **NOC.1: SNMP foundation** (Issue #36, branch `feature/36-snmp-foundation`, PR #37 merged 2026-11-28) — done; — SnmpProfile (v2c/v3, creds in Secret store) + Device/Interface models, device.identify step, Devices page with TEST; targets: UniFi, OPNsense/pfSense, Cisco Catalyst, MikroTik (net-snmp npm lib)
 - [ ] **NOC.2: Polling + counters** — device.poll 60s staggered, HC counter rollup (1m/48h → 5m/30d → 1h/1y), interface rate graphs, device/interface down alerting via existing notify module
 - [ ] **NOC.3: Topology + Map** — device.topology (LLDP-MIB lldpRemTable + Cisco CDP cdpCacheTable, 5-min walk), ghost nodes for unmanaged neighbors, manual links, Map page (edge width/color = utilization, edge/device drawers)
 - [ ] **NOC.4: UniFi controller topology spike + vendor MIB cards** — timeboxed spike on unofficial controller API (UniFi exposes no lldpRemTable via SNMP); integrate if stable; Synology/TrueNAS/UPS vendor-MIB data cards
