@@ -34,21 +34,6 @@ const deviceBody = z.object({
   profileId: z.string().min(1),
 });
 
-async function credsFor(deviceId: string): Promise<{ creds: SnmpCreds; port: number } | null> {
-  const device = await prisma.device.findUnique({
-    where: { id: deviceId },
-    include: { profile: true },
-  });
-  if (!device) return null;
-  const raw = await loadSecret(device.profile.secretRef);
-  if (!raw) return null;
-  try {
-    return { creds: JSON.parse(raw) as SnmpCreds, port: device.profile.port };
-  } catch {
-    return null;
-  }
-}
-
 export function deviceRoutes(app: FastifyInstance) {
   // --- profiles (metadata only — never decrypted creds) ---
   app.get("/api/snmp-profiles", async () =>

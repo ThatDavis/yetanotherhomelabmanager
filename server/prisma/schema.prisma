@@ -320,6 +320,7 @@ model InterfaceSample {
   inOctets    BigInt
   outOctets   BigInt
   operStatus  String   @default("")
+  bits        Int      @default(64) // counter width served by the agent: 64 (ifHC*) or 32 (wrap-aware delta)
 
   @@index([interfaceId, at])
 }

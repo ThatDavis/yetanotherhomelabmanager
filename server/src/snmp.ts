@@ -258,3 +258,81 @@ export async function identify(
     session.close();
   }
 }
+
+// NOC.2 polling columns. Column-scoped walks (~N varbinds each) instead of
+// full-table walks (~18 columns × N) — a 53-port switch polls in 3 round
+// trips instead of ~950 varbinds.
+const POLL_COL = {
+  hcIn: "1.3.6.1.2.1.31.1.1.1.10", // ifHCInOctets (Counter64)
+  hcOut: "1.3.6.1.2.1.31.1.1.1.16", // ifHCOutOctets (Counter64)
+  in32: "1.3.6.1.2.1.2.2.1.10", // ifInOctets (Counter32)
+  out32: "1.3.6.1.2.1.2.2.1.16", // ifOutOctets (Counter32)
+  operStatus: "1.3.6.1.2.1.2.2.1.8", // ifOperStatus
+} as const;
+
+export type IfaceCounters = {
+  ifIndex: number;
+  inOctets: bigint | null; // null = agent serves no counter for this row
+  outOctets: bigint | null;
+  operStatus: string;
+};
+
+// Counter/Gauge come back as number; Counter64 as a BER big-endian Buffer
+// (may carry a 0x00 sign-guard prefix — hex parsing handles any length).
+const valueCounter = (v: Varbind | undefined): bigint | null => {
+  if (!v || v.value === undefined || v.value === null) return null;
+  if (Buffer.isBuffer(v.value))
+    return v.value.length === 0 ? null : BigInt(`0x${v.value.toString("hex")}`);
+  const n = Number(v.value);
+  return Number.isFinite(n) && n >= 0 ? BigInt(Math.trunc(n)) : null;
+};
+
+async function counterColumn(session: Session, colOid: string): Promise<Map<number, bigint>> {
+  const map = new Map<number, bigint>();
+  for (const v of await subtree(session, colOid)) {
+    const idx = Number(v.oid.slice(colOid.length + 1));
+    const n = valueCounter(v);
+    if (Number.isInteger(idx) && n !== null) map.set(idx, n);
+  }
+  return map;
+}
+
+export type PollResult = { counters: IfaceCounters[]; bits: 32 | 64 };
+
+/** Octet counters + oper status per interface. Throws on timeout/unreachable. */
+export async function pollCounters(
+  address: string,
+  port: number,
+  creds: SnmpCreds,
+): Promise<PollResult> {
+  const session = openSession(address, port, creds);
+  try {
+    // 64-bit HC preferred; an agent that serves nothing (empty, not error —
+    // errors mean unreachable/auth failure and fail the poll) falls back to
+    // 32-bit, whose wraps are handled at delta time.
+    let bits: 32 | 64 = 64;
+    let inMap = await counterColumn(session, POLL_COL.hcIn);
+    let outMap = await counterColumn(session, POLL_COL.hcOut);
+    if (inMap.size === 0 && outMap.size === 0) {
+      bits = 32;
+      inMap = await counterColumn(session, POLL_COL.in32);
+      outMap = await counterColumn(session, POLL_COL.out32);
+    }
+    const statusMap = new Map<number, string>();
+    for (const v of await subtree(session, POLL_COL.operStatus)) {
+      const idx = Number(v.oid.slice(POLL_COL.operStatus.length + 1));
+      if (Number.isInteger(idx))
+        statusMap.set(idx, OPER_STATUS[valueText(v)] ?? valueText(v));
+    }
+    const indexes = new Set([...inMap.keys(), ...outMap.keys(), ...statusMap.keys()]);
+    const counters = [...indexes].sort((a, b) => a - b).map((ifIndex) => ({
+      ifIndex,
+      inOctets: inMap.get(ifIndex) ?? null,
+      outOctets: outMap.get(ifIndex) ?? null,
+      operStatus: statusMap.get(ifIndex) ?? "",
+    }));
+    return { counters, bits };
+  } finally {
+    session.close();
+  }
+}

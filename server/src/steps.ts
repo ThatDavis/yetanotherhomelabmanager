@@ -1,11 +1,13 @@
-import type { Host, Node, PingTarget } from "@prisma/client";
+import type { Device, Host, Node, PingTarget } from "@prisma/client";
 import { audit } from "./audit.js";
 import { prisma } from "./db.js";
 import { execOnHost, type OutputLine } from "./executor.js";
 import { allChannels, emailEnabled, sendAlert, smtpConfigured } from "./notify.js";
 import { ping } from "./ping.js";
+import { credsForDevice } from "./poll.js";
 import { type PveResponse, pveData, pveRequest } from "./proxmox.js";
 import { loadSecret } from "./secrets.js";
+import { type PollResult, pollCounters } from "./snmp.js";
 
 // Step contract (docs/ARCHITECTURE.md §Design Principles).
 // Every operation on infrastructure is a step: (ctx, params) → StepResult,
@@ -502,4 +504,150 @@ export function pingCheck(target: PingTarget): Promise<StepResult> {
       data: { status, consecutiveFailures: failures, transitioned },
     };
   });
+}
+
+// NOC.2: one 60s poll of a device's interface counters + oper status.
+// State machine mirrors pingCheck (unknown|up|down, alertAfter consecutive
+// failures); interface up→down alerts fire only for monitored interfaces,
+// on the device's channels. A delete or re-identify can land mid-poll —
+// P2003/P2025 mean "gone", not an error.
+export function devicePoll(device: Device): Promise<StepResult> {
+  return runStep("device.poll", device.name, { address: device.address }, async () => {
+    const current = await prisma.device.findUnique({
+      where: { id: device.id },
+      include: { interfaces: true },
+    });
+    if (!current) return { ok: true, output: "device deleted before poll ran" };
+    device = current;
+    const ifaces = current.interfaces;
+
+    const conn = await credsForDevice(device.id);
+    if (!conn) return { ok: false, output: "device profile credentials unreadable" };
+
+    // Failure = expected (device down/unreachable) → ok:false, never throw;
+    // mirrors pingCheck. A throw from here is a bug.
+    let poll: PollResult | null = null;
+    let error = "";
+    try {
+      poll = await pollCounters(conn.address, conn.port, conn.creds);
+    } catch (err) {
+      error = (err as Error).message;
+    }
+
+    let status = device.status;
+    let failures = device.consecutiveFailures;
+    if (poll) {
+      failures = 0;
+      if (status !== "up") status = "up";
+    } else {
+      failures += 1;
+      if (failures >= device.alertAfter) status = "down";
+    }
+    const transitioned = status !== device.status;
+
+    if (!poll) {
+      try {
+        await prisma.device.update({
+          where: { id: device.id },
+          data: { status, consecutiveFailures: failures },
+        });
+      } catch {
+        return { ok: true, output: "device deleted mid-poll" };
+      }
+      const output = `${conn.address}: FAIL (${failures}/${device.alertAfter}) ${error}`;
+      if (transitioned) await deviceTransition(device, status, output);
+      return {
+        ok: false,
+        output,
+        data: { status, consecutiveFailures: failures, transitioned },
+      };
+    }
+    const res = poll;
+
+    const now = new Date();
+    try {
+      await prisma.interfaceSample.createMany({
+        data: res.counters
+          .filter((c) => c.inOctets !== null && c.outOctets !== null)
+          .map((c) => {
+            const iface = ifaces.find((i) => i.ifIndex === c.ifIndex);
+            return {
+              interfaceId: iface?.id ?? "",
+              at: now,
+              inOctets: c.inOctets as bigint,
+              outOctets: c.outOctets as bigint,
+              operStatus: c.operStatus,
+              bits: res.bits,
+            };
+          })
+          .filter((r) => r.interfaceId !== ""),
+      });
+      // operStatus transitions on known interfaces (samples for unknown
+      // ifIndexes are dropped — identify owns the interface roster).
+      for (const c of res.counters) {
+        const iface = ifaces.find((i) => i.ifIndex === c.ifIndex);
+        if (!iface || !c.operStatus || c.operStatus === iface.operStatus) continue;
+        await prisma.deviceInterface.update({
+          where: { id: iface.id },
+          data: { operStatus: c.operStatus },
+        });
+        if (iface.monitored && (c.operStatus === "up" || c.operStatus === "down")) {
+          await audit({
+            action: "device.interface-transition",
+            target: `${device.name} ${iface.name}`,
+            ok: true,
+            output: `${iface.operStatus || "unknown"} → ${c.operStatus}`,
+          });
+          const webhooks = await prisma.webhook.findMany({
+            where: { devices: { some: { id: device.id } }, enabled: true },
+          });
+          await sendAlert(
+            {
+              source: "interface",
+              name: `${device.name} ${iface.name}`,
+              from: iface.operStatus || "unknown",
+              to: c.operStatus,
+              detail: `interface ${iface.name} (${iface.alias || iface.descr || "no alias"})`,
+            },
+            { email: device.notifyEmail && smtpConfigured() && (await emailEnabled()), webhooks },
+          );
+        }
+      }
+      await prisma.device.update({
+        where: { id: device.id },
+        data: { status, consecutiveFailures: failures, lastSeenAt: now },
+      });
+    } catch {
+      return { ok: true, output: "device or interfaces changed mid-poll" };
+    }
+
+    const output = `${conn.address}: ${res.counters.length} interfaces (${res.bits}-bit counters)`;
+
+    if (transitioned) await deviceTransition(device, status, output);
+
+    return {
+      ok: true,
+      output,
+      data: { status, consecutiveFailures: failures, transitioned, bits: res.bits },
+    };
+  });
+}
+
+// Device up/down transition: audit + notify on the device's channels.
+// unknown → up on the first poll is not a recovery; alert only on real transitions.
+async function deviceTransition(device: Device, status: string, detail: string): Promise<void> {
+  await audit({
+    action: "device.transition",
+    target: device.name,
+    ok: true,
+    output: `${device.status} → ${status}`,
+  });
+  if (!device.notify || device.status === "unknown") return;
+  const webhooks = await prisma.webhook.findMany({
+    where: { devices: { some: { id: device.id } }, enabled: true },
+  });
+  await sendAlert(
+    { source: "device", name: device.name, from: device.status, to: status, detail },
+    { email: device.notifyEmail && smtpConfigured() && (await emailEnabled()), webhooks },
+  );
 }

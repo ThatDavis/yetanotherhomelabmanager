@@ -1,0 +1,247 @@
+import "./env.js";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { buildServer } from "../src/app.js";
+import { prisma } from "../src/db.js";
+import { counterDelta } from "../src/poll.js";
+import { type Session, setSessionFactoryForTest, type Varbind } from "../src/snmp.js";
+import { devicePoll } from "../src/steps.js";
+
+const app = buildServer({ spaDir: "/nonexistent", auth: false });
+const PREFIX = "test-poll-";
+
+// Column OIDs under test (mirror src/snmp.ts POLL_COL).
+const HC_IN = "1.3.6.1.2.1.31.1.1.1.10";
+const HC_OUT = "1.3.6.1.2.1.31.1.1.1.16";
+const IN32 = "1.3.6.1.2.1.2.2.1.10";
+const OUT32 = "1.3.6.1.2.1.2.2.1.16";
+const OPER = "1.3.6.1.2.1.2.2.1.8";
+
+const counter64 = (n: bigint): Buffer => {
+  const hex = n.toString(16).padStart(16, "0");
+  return Buffer.from(hex, "hex");
+};
+
+type PollOpts = { fail?: boolean; bits?: 32 | 64; oper2?: number };
+
+// Two interfaces: if1 up, if2 per opts (default down).
+function pollSession(opts: PollOpts = {}): Session {
+  return {
+    get: (_oids, cb) => (opts.fail ? cb(new Error("Request timed out")) : cb(null, [])),
+    subtree: (oid, cb) => {
+      if (opts.fail) return cb(new Error("Request timed out"));
+      if (oid === HC_IN || oid === HC_OUT) {
+        if (opts.bits === 32) return cb(null, []); // no HC columns → 32-bit fallback
+        const base = oid === HC_IN ? 100000n : 200000n;
+        const vbs: Varbind[] = [1, 2].map((i) => ({
+          oid: `${oid}.${i}`,
+          type: 70,
+          value: counter64(base + BigInt(i)),
+        }));
+        return cb(null, vbs);
+      }
+      if (oid === IN32 || oid === OUT32) {
+        const base = oid === IN32 ? 5000 : 6000;
+        const vbs: Varbind[] = [1, 2].map((i) => ({
+          oid: `${oid}.${i}`,
+          type: 65,
+          value: base + i,
+        }));
+        return cb(null, vbs);
+      }
+      if (oid === OPER) {
+        const vbs: Varbind[] = [
+          { oid: `${oid}.1`, type: 2, value: 1 },
+          { oid: `${oid}.2`, type: 2, value: opts.oper2 ?? 2 },
+        ];
+        return cb(null, vbs);
+      }
+      cb(null, []);
+    },
+    close: () => {},
+  };
+}
+
+async function makeDevice(alertAfter = 3): Promise<string> {
+  const p = await app.inject({
+    method: "POST",
+    url: "/api/snmp-profiles",
+    payload: {
+      name: `${PREFIX}profile-${Date.now()}`,
+      version: "v2c",
+      creds: { version: "v2c", community: "notpublic" },
+    },
+  });
+  const profileId = p.json().id as string;
+  const d = await app.inject({
+    method: "POST",
+    url: "/api/devices",
+    payload: { name: `${PREFIX}sw-${Date.now()}`, address: "192.0.2.100", profileId },
+  });
+  const deviceId = d.json().id as string;
+  await prisma.deviceInterface.createMany({
+    data: [
+      { deviceId, ifIndex: 1, name: "port1", operStatus: "up", monitored: false },
+      { deviceId, ifIndex: 2, name: "port2", operStatus: "up", monitored: true },
+    ],
+  });
+  await prisma.device.update({ where: { id: deviceId }, data: { alertAfter } });
+  return deviceId;
+}
+
+// Webhook capture server (same pattern as notify.test.ts).
+let capture: http.Server;
+const captured: { body: Record<string, unknown> }[] = [];
+
+beforeAll(async () => {
+  capture = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      captured.push({ body: JSON.parse(Buffer.concat(chunks).toString()) });
+      res.writeHead(200).end();
+    });
+  });
+  await new Promise<void>((resolve) => capture.listen(0, "127.0.0.1", resolve));
+});
+
+afterAll(async () => {
+  setSessionFactoryForTest(null);
+  await prisma.interfaceSample.deleteMany({ where: { interface: { device: { name: { startsWith: PREFIX } } } } });
+  await prisma.deviceInterface.deleteMany({ where: { device: { name: { startsWith: PREFIX } } } });
+  await prisma.webhook.deleteMany({ where: { name: { startsWith: PREFIX } } });
+  await prisma.device.deleteMany({ where: { name: { startsWith: PREFIX } } });
+  await prisma.snmpProfile.deleteMany({ where: { name: { startsWith: PREFIX } } });
+  await prisma.secret.deleteMany({ where: { id: { startsWith: "snmp-profile-" } } });
+  await prisma.auditEntry.deleteMany({ where: { target: { startsWith: PREFIX } } });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  capture.close(resolve);
+  await promise;
+  await app.close();
+});
+
+test("counterDelta: normal, reset, and 32-bit wrap cases", () => {
+  expect(counterDelta(100n, 300n, 64)).toBe(200n);
+  expect(counterDelta(100n, 100n, 64)).toBe(0n);
+  // counter reset (reboot) — negative delta, no wrap for 64-bit
+  expect(counterDelta(500n, 10n, 64)).toBeNull();
+  // 32-bit wrap near the top of the range
+  expect(counterDelta((1n << 32n) - 100n, 50n, 32)).toBe(150n);
+  // 32-bit "negative" far from the top is a reset, not a wrap
+  expect(counterDelta(1000n, 50n, 32)).toBeNull();
+});
+
+test("devicePoll persists HC samples, marks device up, updates operStatus", async () => {
+  const deviceId = await makeDevice();
+  setSessionFactoryForTest(() => pollSession());
+  const device = await prisma.device.findUniqueOrThrow({ where: { id: deviceId } });
+  const res = await devicePoll(device);
+  expect(res.ok).toBe(true);
+
+  const samples = await prisma.interfaceSample.findMany({
+    where: { interface: { deviceId } },
+    orderBy: { interface: { ifIndex: "asc" } },
+  });
+  expect(samples).toHaveLength(2);
+  expect(samples[0].bits).toBe(64);
+  expect(samples[0].inOctets).toBe(100001n);
+  expect(samples[1].outOctets).toBe(200002n);
+
+  const if2 = await prisma.deviceInterface.findFirstOrThrow({
+    where: { deviceId, ifIndex: 2 },
+  });
+  expect(if2.operStatus).toBe("down");
+
+  const after = await prisma.device.findUniqueOrThrow({ where: { id: deviceId } });
+  expect(after.status).toBe("up");
+  expect(after.consecutiveFailures).toBe(0);
+  expect(after.lastSeenAt).not.toBeNull();
+});
+
+test("devicePoll falls back to 32-bit counters when HC columns are empty", async () => {
+  const deviceId = await makeDevice();
+  setSessionFactoryForTest(() => pollSession({ bits: 32 }));
+  const device = await prisma.device.findUniqueOrThrow({ where: { id: deviceId } });
+  const res = await devicePoll(device);
+  expect(res.ok).toBe(true);
+
+  const sample = await prisma.interfaceSample.findFirstOrThrow({
+    where: { interface: { deviceId, ifIndex: 1 } },
+  });
+  expect(sample.bits).toBe(32);
+  expect(sample.inOctets).toBe(5001n);
+  expect(sample.outOctets).toBe(6001n);
+});
+
+test("device down after alertAfter failures alerts via device webhook", async () => {
+  captured.length = 0;
+  const deviceId = await makeDevice(2);
+  await prisma.webhook.create({
+    data: {
+      name: `${PREFIX}hook`,
+      url: `http://127.0.0.1:${(capture.address() as AddressInfo).port}/hook`,
+      enabled: true,
+      devices: { connect: { id: deviceId } },
+    },
+  });
+  await prisma.device.update({ where: { id: deviceId }, data: { notify: true } });
+
+  // one success first — unknown → up is not a recovery and never alerts.
+  // oper2=1 keeps both interfaces up so no interface alert muddies the capture.
+  setSessionFactoryForTest(() => pollSession({ oper2: 1 }));
+  let device = await prisma.device.findUniqueOrThrow({ where: { id: deviceId } });
+  await devicePoll(device);
+  expect(captured).toHaveLength(0);
+
+  // two failures → down + alert
+  setSessionFactoryForTest(() => pollSession({ fail: true }));
+  await devicePoll(device);
+  device = await prisma.device.findUniqueOrThrow({ where: { id: deviceId } });
+  expect(device.status).toBe("up"); // below alertAfter: no transition
+  expect(device.consecutiveFailures).toBe(1);
+  await devicePoll(device);
+  device = await prisma.device.findUniqueOrThrow({ where: { id: deviceId } });
+  expect(device.status).toBe("down");
+  expect(captured.length).toBe(1);
+  expect(captured[0].body.source).toBe("device");
+  expect(captured[0].body.to).toBe("down");
+
+  const transition = await prisma.auditEntry.findFirst({
+    where: { action: "device.transition", target: { startsWith: PREFIX } },
+  });
+  expect(transition).not.toBeNull();
+});
+
+test("monitored interface up→down alerts; unmonitored does not", async () => {
+  captured.length = 0;
+  const deviceId = await makeDevice();
+  await prisma.webhook.create({
+    data: {
+      name: `${PREFIX}hook2`,
+      url: `http://127.0.0.1:${(capture.address() as AddressInfo).port}/hook`,
+      enabled: true,
+      devices: { connect: { id: deviceId } },
+    },
+  });
+
+  // if2 (monitored) goes down
+  setSessionFactoryForTest(() => pollSession({ oper2: 2 }));
+  const device = await prisma.device.findUniqueOrThrow({ where: { id: deviceId } });
+  await devicePoll(device);
+  expect(captured.length).toBe(1);
+  expect(captured[0].body.source).toBe("interface");
+  expect(captured[0].body.name).toContain("port2");
+  expect(captured[0].body.to).toBe("down");
+
+  const auditRow = await prisma.auditEntry.findFirst({
+    where: { action: "device.interface-transition", target: { startsWith: PREFIX } },
+  });
+  expect(auditRow).not.toBeNull();
+
+  // if1 (unmonitored) flapping produces nothing further
+  captured.length = 0;
+  setSessionFactoryForTest(() => pollSession({ oper2: 2 }));
+  await devicePoll(device); // if2 down→down: no transition; if1 steady up
+  expect(captured).toHaveLength(0);
+});
