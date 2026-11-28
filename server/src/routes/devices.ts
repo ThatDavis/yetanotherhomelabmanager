@@ -2,8 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { audit } from "../audit.js";
 import { prisma } from "../db.js";
-import { deleteSecret, loadSecret, storeSecret } from "../secrets.js";
-import { identify, type SnmpCreds } from "../snmp.js";
+import { deleteSecret, storeSecret } from "../secrets.js";
+import { credsForDevice } from "../poll.js";
+import { identify } from "../snmp.js";
 
 // NOC.1: SNMP device registration. Profile credentials go to the Secret store
 // (never the Device tables); identify/test run live SNMP and are audited.
@@ -159,7 +160,7 @@ export function deviceRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const device = await prisma.device.findUnique({ where: { id } });
     if (!device) return reply.code(404).send({ error: "device not found" });
-    const creds = await credsFor(id);
+    const creds = await credsForDevice(id);
     if (!creds) return reply.code(500).send({ error: "profile credentials missing" });
     try {
       const identity = await identify(device.address, creds.port, creds.creds);
@@ -188,7 +189,7 @@ export function deviceRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const device = await prisma.device.findUnique({ where: { id } });
     if (!device) return reply.code(404).send({ error: "device not found" });
-    const creds = await credsFor(id);
+    const creds = await credsForDevice(id);
     if (!creds) return reply.code(500).send({ error: "profile credentials missing" });
     try {
       const identity = await identify(device.address, creds.port, creds.creds);
