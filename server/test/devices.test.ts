@@ -3,9 +3,11 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildServer } from "../src/app.js";
 import { prisma } from "../src/db.js";
 import {
+  adaptRawSession,
   type Session,
   setSessionFactoryForTest,
   type Varbind,
+  vendorFromSysDescr,
   vendorFromSysObjectId,
 } from "../src/snmp.js";
 
@@ -37,9 +39,10 @@ const IF_XTABLE: Varbind[] = [
   { oid: "1.3.6.1.2.1.31.1.1.1.18.1", type: 4, value: Buffer.from("uplink") },
 ];
 
-function fakeSession(opts?: { fail?: boolean }): Session {
+function fakeSession(opts?: { fail?: boolean; sys?: Varbind[] }): Session {
   return {
-    get: (_oids, cb) => (opts?.fail ? cb(new Error("Request timed out")) : cb(null, SYS)),
+    get: (_oids, cb) =>
+      opts?.fail ? cb(new Error("Request timed out")) : cb(null, opts?.sys ?? SYS),
     subtree: (_oid, cb) => {
       if (opts?.fail) return cb(new Error("Request timed out"));
       // ifTable subtree starts with ifDescr (2.x), ifXTable with ifName (1.x)
@@ -94,6 +97,37 @@ describe("vendor inference", () => {
     expect(vendorFromSysObjectId("1.3.6.1.4.1.14988.1")).toBe("mikrotik");
     expect(vendorFromSysObjectId("1.3.6.1.4.1.99999.1")).toBe("");
     expect(vendorFromSysObjectId("")).toBe("");
+  });
+
+  it("leaves platform enterprise OIDs unknown and refines from sysDescr", () => {
+    // 4413 is Broadcom FASTPATH (the platform UniFi switches report) — the OID
+    // alone must NOT claim a box vendor.
+    expect(vendorFromSysObjectId("1.3.6.1.4.1.4413.1.1")).toBe("");
+    expect(vendorFromSysDescr("USW-Pro-24-PoE, 7.6.11.17272, Linux 3.6.5")).toBe("ubiquiti");
+    expect(vendorFromSysDescr("USW-Flex 6.6.55")).toBe("ubiquiti");
+    expect(vendorFromSysDescr("Some Random Switch")).toBe("");
+  });
+});
+
+describe("net-snmp session adapter", () => {
+  it("feed callback returns void — a truthy return stops the walk", () => {
+    // Regression: `(vbs) => acc.push(...vbs)` returns the new length, which
+    // net-snmp reads as "stop walking" — real hardware truncated 53 interfaces
+    // to one 20-row batch.
+    let feed: ((vbs: unknown[]) => unknown) | undefined;
+    const raw = {
+      get: (_oids: string[], cb: (err: Error | null, vbs?: unknown[]) => void) => cb(null, []),
+      subtree: (
+        _oid: string,
+        feedCb: (vbs: unknown[]) => unknown,
+        _doneCb: (err: Error | null) => void,
+      ) => {
+        feed = feedCb;
+      },
+      close: () => {},
+    };
+    adaptRawSession(raw).subtree("1.3.6.1.2.1.2.2.1", () => {});
+    expect(feed?.([{ oid: "1.3.6.1.2.1.2.2.1.1.1", type: 2, value: 1 }])).toBeUndefined();
   });
 });
 
@@ -155,6 +189,22 @@ describe("devices API", () => {
     expect(p1.operStatus).toBe("up");
     const p2 = body.interfaces.find((i: { name: string }) => i.name === "port2");
     expect(p2.operStatus).toBe("down");
+  });
+
+  it("infers ubiquiti from sysDescr when the enterprise OID is Broadcom FASTPATH", async () => {
+    // Real USW-Pro-24-PoE: sysObjectID 1.3.6.1.4.1.4413 (Broadcom platform).
+    const { deviceId } = await makeDevice();
+    const fastpathSys = SYS.map((v) =>
+      v.oid === "1.3.6.1.2.1.1.2.0"
+        ? { ...v, value: "1.3.6.1.4.1.4413.1.1" }
+        : v.oid === "1.3.6.1.2.1.1.1.0"
+          ? { ...v, value: Buffer.from("USW-Pro-24-PoE, 7.6.11.17272, Linux 3.6.5") }
+          : v,
+    );
+    setSessionFactoryForTest(() => fakeSession({ sys: fastpathSys }));
+    const res = await app.inject({ method: "POST", url: `/api/devices/${deviceId}/identify` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().vendor).toBe("ubiquiti");
   });
 
   it("blocks deleting a profile in use", async () => {

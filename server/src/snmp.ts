@@ -29,10 +29,44 @@ export function setSessionFactoryForTest(f: typeof sessionFactory): void {
   sessionFactory = f;
 }
 
+// Minimal structural shape of a net-snmp session (v2c or v3).
+type RawSession = {
+  get: (oids: string[], cb: (err: Error | null, varbinds?: unknown[]) => void) => void;
+  subtree: (
+    oid: string,
+    feedCb: (vbs: unknown[]) => unknown,
+    doneCb: (err: Error | null) => void,
+  ) => void;
+  close: () => void;
+};
+
+// Adapt net-snmp's feed/done-callback subtree to a single-completion shape.
+// Exported for tests. The feed callback MUST return void: a truthy return
+// signals net-snmp to STOP the walk (found on real hardware — a USW-Pro-24-PoE
+// with 53 interfaces was truncated to one 20-row batch, first column only).
+export function adaptRawSession(raw: RawSession): Session {
+  return {
+    get: (oids, cb) => {
+      raw.get(oids, (err, varbinds) => cb(err, (varbinds ?? []) as Varbind[]));
+    },
+    subtree: (oid, cb) => {
+      const acc: Varbind[] = [];
+      raw.subtree(
+        oid,
+        (vbs) => {
+          acc.push(...(vbs as Varbind[]));
+        },
+        (err) => cb(err, acc),
+      );
+    },
+    close: () => raw.close(),
+  };
+}
+
 function openSession(address: string, port: number, creds: SnmpCreds): Session {
   if (sessionFactory) return sessionFactory(address, port, creds);
   const opts = { port, timeout: 5000, retries: 1 };
-  const raw =
+  const raw: RawSession =
     creds.version === "v2c"
       ? // version defaults to v1 — pin v2c explicitly (found by wire test)
         snmp.createSession(address, creds.community, { ...opts, version: snmp.Version2c })
@@ -55,21 +89,7 @@ function openSession(address: string, port: number, creds: SnmpCreds): Session {
           },
           opts,
         );
-  // Adapt net-snmp's feed/done-callback subtree to a single-completion shape.
-  return {
-    get: (oids, cb) => {
-      raw.get(oids, (err, varbinds) => cb(err, (varbinds ?? []) as Varbind[]));
-    },
-    subtree: (oid, cb) => {
-      const acc: Varbind[] = [];
-      raw.subtree(
-        oid,
-        (vbs) => acc.push(...(vbs as Varbind[])),
-        (err) => cb(err, acc),
-      );
-    },
-    close: () => raw.close(),
-  };
+  return adaptRawSession(raw);
 }
 
 function get(session: Session, oids: string[]): Promise<Varbind[]> {
@@ -112,6 +132,16 @@ const ENTERPRISE_VENDOR: Record<string, string> = {
 export function vendorFromSysObjectId(sysObjectId: string): string {
   const m = /^1\.3\.6\.1\.4\.1\.(\d+)/.exec(sysObjectId);
   return (m?.[1] && ENTERPRISE_VENDOR[m[1]]) || "";
+}
+
+// Some boxes report the silicon platform's enterprise OID, not the vendor's:
+// UniFi switches report Broadcom FASTPATH (4413), e.g. sysDescr
+// "USW-Pro-24-PoE, 7.6.11.17272, Linux 3.6.5". Refine from sysDescr.
+const SYSDESCR_VENDOR: [RegExp, string][] = [[/^(USW|USG|UDM|UXG|UCK|UniFi)/i, "ubiquiti"]];
+
+export function vendorFromSysDescr(sysDescr: string): string {
+  for (const [re, vendor] of SYSDESCR_VENDOR) if (re.test(sysDescr)) return vendor;
+  return "";
 }
 
 export type IfaceInfo = {
@@ -215,12 +245,13 @@ export async function identify(
     }
     for (const e of ifEntries.values()) if (!e.name) e.name = e.descr;
 
+    const sysDescr = valueText(byOid.get(OID.sysDescr));
     return {
-      sysDescr: valueText(byOid.get(OID.sysDescr)),
+      sysDescr,
       sysObjectId,
       sysName: valueText(byOid.get(OID.sysName)),
       sysUpTime: valueText(byOid.get(OID.sysUpTime)),
-      vendor: vendorFromSysObjectId(sysObjectId),
+      vendor: vendorFromSysObjectId(sysObjectId) || vendorFromSysDescr(sysDescr),
       interfaces: [...ifEntries.values()].sort((a, b) => a.ifIndex - b.ifIndex),
     };
   } finally {
