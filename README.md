@@ -89,3 +89,4 @@ App shell complete: themed sidebar, dashboard, section routing, production SPA s
 3. **M3 — Updates:** scheduling, reboot orchestration, post-update verification, email reports
 4. **M4 — Backups:** PBS status/stale alerts, automated restore testing
 5. **M5 — Migration:** cross-node container migration (informed by [dockermigrate](https://codeberg.org/ThatNaysayer/dockermigrate))
+6. **M6 — NOC:** SNMP device monitoring and network topology; SNMP foundation (device registration, identify, interface inventory) shipped first
