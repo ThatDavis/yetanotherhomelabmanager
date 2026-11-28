@@ -209,6 +209,111 @@ test("rollupAndPrune: raw→5m→1h buckets, prune, idempotent re-run", async ()
   expect(raw).toHaveLength(5);
 });
 
+test("device PUT updates alert settings and replaces webhook selection", async () => {
+  const deviceId = await makeDevice();
+  const hook1 = await prisma.webhook.create({
+    data: { name: `${PREFIX}sel1`, url: "http://127.0.0.1:1/a", enabled: true },
+  });
+  const hook2 = await prisma.webhook.create({
+    data: { name: `${PREFIX}sel2`, url: "http://127.0.0.1:1/b", enabled: true },
+  });
+  const res = await app.inject({
+    method: "PUT",
+    url: `/api/devices/${deviceId}`,
+    payload: { notify: true, notifyEmail: true, alertAfter: 5, webhookIds: [hook1.id, hook2.id] },
+  });
+  expect(res.statusCode).toBe(200);
+  const device = await prisma.device.findUniqueOrThrow({
+    where: { id: deviceId },
+    include: { webhooks: true },
+  });
+  expect(device.notify).toBe(true);
+  expect(device.alertAfter).toBe(5);
+  expect(device.webhooks.map((w) => w.id).sort()).toEqual([hook1.id, hook2.id].sort());
+
+  // PUT without webhookIds must NOT wipe the selection (zod .partial() regression class)
+  const res2 = await app.inject({
+    method: "PUT",
+    url: `/api/devices/${deviceId}`,
+    payload: { notify: false },
+  });
+  expect(res2.statusCode).toBe(200);
+  const after = await prisma.device.findUniqueOrThrow({
+    where: { id: deviceId },
+    include: { webhooks: true },
+  });
+  expect(after.webhooks).toHaveLength(2);
+});
+
+test("interface PATCH toggles monitored and audits", async () => {
+  const deviceId = await makeDevice();
+  const iface = await prisma.deviceInterface.findFirstOrThrow({
+    where: { deviceId, ifIndex: 1 },
+  });
+  const res = await app.inject({
+    method: "PATCH",
+    url: `/api/devices/${deviceId}/interfaces/${iface.id}`,
+    payload: { monitored: true },
+  });
+  expect(res.statusCode).toBe(200);
+  const after = await prisma.deviceInterface.findUniqueOrThrow({ where: { id: iface.id } });
+  expect(after.monitored).toBe(true);
+  const auditRow = await prisma.auditEntry.findFirst({
+    where: { action: "device.interface-update", target: { startsWith: PREFIX } },
+  });
+  expect(auditRow).not.toBeNull();
+});
+
+test("rates endpoint: 24h from samples, 7d from buckets, bad range 400", async () => {
+  const deviceId = await makeDevice();
+  const iface = await prisma.deviceInterface.findFirstOrThrow({
+    where: { deviceId, ifIndex: 1 },
+  });
+  // two samples 60s apart in the last hour → one 160bps rate point
+  await prisma.interfaceSample.createMany({
+    data: [0n, 1200n].map((n, i) => ({
+      interfaceId: iface.id,
+      at: new Date(Date.now() - 120_000 + i * 60_000),
+      inOctets: n,
+      outOctets: n,
+      operStatus: "up",
+      bits: 64,
+    })),
+  });
+  await prisma.interfaceRateBucket.create({
+    data: {
+      interfaceId: iface.id,
+      tierMin: 5,
+      bucketAt: new Date(Date.now() - 2 * 24 * 60 * 60_000),
+      avgInBps: 100,
+      avgOutBps: 50,
+    },
+  });
+
+  const raw = await app.inject({
+    method: "GET",
+    url: `/api/devices/${deviceId}/interfaces/${iface.id}/rates?range=24h`,
+  });
+  expect(raw.statusCode).toBe(200);
+  expect(raw.json().granularity).toBe("1m");
+  expect(raw.json().points).toHaveLength(1);
+  expect(raw.json().points[0].inBps).toBe(160);
+
+  const rolled = await app.inject({
+    method: "GET",
+    url: `/api/devices/${deviceId}/interfaces/${iface.id}/rates?range=7d`,
+  });
+  expect(rolled.json().granularity).toBe("5m");
+  expect(rolled.json().points).toHaveLength(1);
+  expect(rolled.json().points[0].inBps).toBe(100);
+
+  const bad = await app.inject({
+    method: "GET",
+    url: `/api/devices/${deviceId}/interfaces/${iface.id}/rates?range=bogus`,
+  });
+  expect(bad.statusCode).toBe(400);
+});
+
 test("devicePoll persists HC samples, marks device up, updates operStatus", async () => {
   const deviceId = await makeDevice();
   setSessionFactoryForTest(() => pollSession());

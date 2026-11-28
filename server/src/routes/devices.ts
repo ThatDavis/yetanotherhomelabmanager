@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { audit } from "../audit.js";
 import { prisma } from "../db.js";
-import { credsForDevice } from "../poll.js";
+import { credsForDevice, ratesFromSamples } from "../poll.js";
 import { scheduleDevicePoll } from "../scheduler.js";
 import { deleteSecret, storeSecret } from "../secrets.js";
 import { identify } from "../snmp.js";
@@ -34,6 +34,17 @@ const deviceBody = z.object({
   name: z.string().min(1),
   address: z.string().min(1),
   profileId: z.string().min(1),
+  // NOC.2 alert/poll settings — plain optionals, no defaults (zod .partial()
+  // re-applies defaults to omitted keys and would wipe them on PUT).
+  enabled: z.boolean().optional(),
+  notify: z.boolean().optional(),
+  notifyEmail: z.boolean().optional(),
+  alertAfter: z.number().int().min(1).optional(),
+  webhookIds: z.array(z.string()).optional(),
+});
+
+const interfaceBody = z.object({
+  monitored: z.boolean(),
 });
 
 export function deviceRoutes(app: FastifyInstance) {
@@ -112,6 +123,7 @@ export function deviceRoutes(app: FastifyInstance) {
       include: {
         profile: { select: { id: true, name: true, version: true, port: true } },
         interfaces: { orderBy: { ifIndex: "asc" } },
+        webhooks: true,
       },
     });
     if (!device) return reply.code(404).send({ error: "device not found" });
@@ -125,7 +137,22 @@ export function deviceRoutes(app: FastifyInstance) {
   app.post("/api/devices", async (req, reply) => {
     const parsed = deviceBody.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message });
-    const device = await prisma.device.create({ data: parsed.data });
+    const { webhookIds, ...scalars } = parsed.data;
+    const device = await prisma.device.create({
+      data: {
+        name: scalars.name,
+        address: scalars.address,
+        profileId: scalars.profileId,
+        // exactOptionalPropertyTypes: spread optionals only when present
+        ...(scalars.enabled !== undefined ? { enabled: scalars.enabled } : {}),
+        ...(scalars.notify !== undefined ? { notify: scalars.notify } : {}),
+        ...(scalars.notifyEmail !== undefined ? { notifyEmail: scalars.notifyEmail } : {}),
+        ...(scalars.alertAfter !== undefined ? { alertAfter: scalars.alertAfter } : {}),
+        ...(webhookIds !== undefined
+          ? { webhooks: { connect: webhookIds.map((webhookId) => ({ id: webhookId })) } }
+          : {}),
+      },
+    });
     await audit({
       action: "device.create",
       target: device.name,
@@ -141,8 +168,20 @@ export function deviceRoutes(app: FastifyInstance) {
     const parsed = deviceBody.partial().safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message });
     // exactOptionalPropertyTypes: drop absent keys before handing to prisma
-    const data = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
-    const device = await prisma.device.update({ where: { id }, data }).catch(() => null);
+    const { webhookIds, ...scalars } = parsed.data;
+    const data = Object.fromEntries(Object.entries(scalars).filter(([, v]) => v !== undefined));
+    const device = await prisma.device
+      .update({
+        where: { id },
+        data: {
+          ...data,
+          // Replace the full selection whenever webhookIds is sent.
+          ...(parsed.data.webhookIds !== undefined
+            ? { webhooks: { set: parsed.data.webhookIds.map((webhookId) => ({ id: webhookId })) } }
+            : {}),
+        },
+      })
+      .catch(() => null);
     if (!device) return reply.code(404).send({ error: "device not found" });
     await audit({ action: "device.update", target: device.name, params: parsed.data, ok: true });
     await scheduleDevicePoll(id); // re-arms or clears its timer with enabled
@@ -229,5 +268,64 @@ export function deviceRoutes(app: FastifyInstance) {
       });
       return reply.code(502).send({ error: (err as Error).message });
     }
+  });
+
+  // --- interfaces: monitored toggle + rate series (NOC.2) ---
+  app.patch("/api/devices/:id/interfaces/:ifaceId", async (req, reply) => {
+    const { id, ifaceId } = req.params as { id: string; ifaceId: string };
+    const parsed = interfaceBody.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message });
+    const iface = await prisma.deviceInterface.findFirst({
+      where: { id: ifaceId, deviceId: id },
+      include: { device: { select: { name: true } } },
+    });
+    if (!iface) return reply.code(404).send({ error: "interface not found" });
+    const updated = await prisma.deviceInterface.update({
+      where: { id: iface.id },
+      data: { monitored: parsed.data.monitored },
+    });
+    await audit({
+      action: "device.interface-update",
+      target: `${iface.device.name} ${iface.name}`,
+      params: parsed.data,
+      ok: true,
+    });
+    return { ...updated, speedBps: updated.speedBps.toString() };
+  });
+
+  const RATE_RANGES = {
+    "24h": 24 * 60 * 60_000,
+    "7d": 7 * 24 * 60 * 60_000,
+    "30d": 30 * 24 * 60 * 60_000,
+  } as const;
+
+  // Rate series: 24h from raw 1m samples; 7d/30d from 5m rollup buckets.
+  const rateQuery = z.object({ range: z.enum(["24h", "7d", "30d"]).default("24h") });
+  app.get("/api/devices/:id/interfaces/:ifaceId/rates", async (req, reply) => {
+    const { id, ifaceId } = req.params as { id: string; ifaceId: string };
+    const query = rateQuery.safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "range must be 24h, 7d, or 30d" });
+    const { range } = query.data;
+    const sinceMs = RATE_RANGES[range];
+    const iface = await prisma.deviceInterface.findFirst({ where: { id: ifaceId, deviceId: id } });
+    if (!iface) return reply.code(404).send({ error: "interface not found" });
+    const since = new Date(Date.now() - sinceMs);
+    if (range === "24h") {
+      const samples = await prisma.interfaceSample.findMany({
+        where: { interfaceId: iface.id, at: { gte: since } },
+        orderBy: { at: "asc" },
+      });
+      const points = ratesFromSamples(samples);
+      return { range, granularity: "1m", points };
+    }
+    const buckets = await prisma.interfaceRateBucket.findMany({
+      where: { interfaceId: iface.id, tierMin: 5, bucketAt: { gte: since } },
+      orderBy: { bucketAt: "asc" },
+    });
+    return {
+      range,
+      granularity: "5m",
+      points: buckets.map((b) => ({ at: b.bucketAt, inBps: b.avgInBps, outBps: b.avgOutBps })),
+    };
   });
 }
