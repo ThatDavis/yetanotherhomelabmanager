@@ -203,7 +203,7 @@ Goal: single pane of glass — SNMP device monitoring, live topology map with pe
 | 2026-11-28 | Started feature: Polling + counters (NOC.2, Issue #38) on branch feature/38-polling-counters. Deep-plan validated same day: opt-in interface alerting, ifHC+32bit-fallback counters, reset=null rate, counters-not-rates storage, column-scoped walks. |
 |  |    ✓ Schema: interface counter samples + rollup tiers |
 |  |    ✓ device.poll step: ifHC octets + oper status, counter-wrap/delta math
-|  |    — Scheduler wiring: 60s staggered poll + rollup job
+|  |    ✓ Scheduler wiring: 60s staggered poll + rollup job
 |  |    ✓ Down alerting: device/interface state machine via notify module
 |  |    — API: device detail + rate series endpoints |
 |  |    — UI: interface rate graphs on Devices page (SVG, uptime-graph pattern) |

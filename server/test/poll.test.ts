@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { buildServer } from "../src/app.js";
 import { prisma } from "../src/db.js";
-import { counterDelta } from "../src/poll.js";
+import { bucketFloor, counterDelta, ratesFromSamples, rollupAndPrune } from "../src/poll.js";
 import { type Session, setSessionFactoryForTest, type Varbind } from "../src/snmp.js";
 import { devicePoll } from "../src/steps.js";
 
@@ -130,6 +130,81 @@ test("counterDelta: normal, reset, and 32-bit wrap cases", () => {
   expect(counterDelta((1n << 32n) - 100n, 50n, 32)).toBe(150n);
   // 32-bit "negative" far from the top is a reset, not a wrap
   expect(counterDelta(1000n, 50n, 32)).toBeNull();
+});
+
+test("ratesFromSamples: rates per interval, reset interval is null", () => {
+  const t0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+  const samples = [0n, 1200n, 2400n, 100n, 1300n].map((n, i) => ({
+    at: new Date(t0 + i * 60_000),
+    inOctets: n,
+    outOctets: n,
+    bits: 64,
+  }));
+  const rates = ratesFromSamples(samples);
+  expect(rates).toHaveLength(4);
+  expect(rates[0].inBps).toBe(160); // 1200B / 60s × 8
+  expect(rates[1].inBps).toBe(160);
+  expect(rates[2].inBps).toBeNull(); // reset — gap, not spike
+  expect(rates[3].inBps).toBe(160);
+});
+
+test("rollupAndPrune: raw→5m→1h buckets, prune, idempotent re-run", async () => {
+  const deviceId = await makeDevice();
+  const iface = await prisma.deviceInterface.findFirstOrThrow({
+    where: { deviceId, ifIndex: 1 },
+  });
+  // 5 samples 60s apart in one completed 5m bucket ~3h ago, with a counter
+  // reset at sample 3 (see ratesFromSamples fixture: avgs 160/80 bps).
+  const base = bucketFloor(new Date(Date.now() - 3 * 60 * 60_000), 5);
+  const counters = [0n, 1200n, 2400n, 100n, 1300n];
+  await prisma.interfaceSample.createMany({
+    data: counters.map((n, i) => ({
+      interfaceId: iface.id,
+      at: new Date(base.getTime() + i * 60_000),
+      inOctets: n,
+      outOctets: n / 2n,
+      operStatus: "up",
+      bits: 64,
+    })),
+  });
+  // one ancient sample → pruned by the 48h raw retention
+  await prisma.interfaceSample.create({
+    data: {
+      interfaceId: iface.id,
+      at: new Date(Date.now() - 49 * 60 * 60_000),
+      inOctets: 0n,
+      outOctets: 0n,
+      operStatus: "up",
+      bits: 64,
+    },
+  });
+
+  await rollupAndPrune();
+
+  const fiveMin = await prisma.interfaceRateBucket.findMany({
+    where: { interfaceId: iface.id, tierMin: 5 },
+  });
+  expect(fiveMin).toHaveLength(1);
+  expect(fiveMin[0].bucketAt.getTime()).toBe(base.getTime());
+  expect(fiveMin[0].avgInBps).toBe(160); // reset interval excluded
+  expect(fiveMin[0].avgOutBps).toBe(80);
+
+  const oneHour = await prisma.interfaceRateBucket.findMany({
+    where: { interfaceId: iface.id, tierMin: 60 },
+  });
+  expect(oneHour).toHaveLength(1);
+  expect(oneHour[0].avgInBps).toBe(160); // mean of the single 5m bucket
+
+  // idempotent: a second run creates no duplicates
+  await rollupAndPrune();
+  const after = await prisma.interfaceRateBucket.findMany({
+    where: { interfaceId: iface.id },
+  });
+  expect(after).toHaveLength(2);
+
+  // raw: the 49h-old sample is pruned, the 3h-old five remain
+  const raw = await prisma.interfaceSample.findMany({ where: { interfaceId: iface.id } });
+  expect(raw).toHaveLength(5);
 });
 
 test("devicePoll persists HC samples, marks device up, updates operStatus", async () => {

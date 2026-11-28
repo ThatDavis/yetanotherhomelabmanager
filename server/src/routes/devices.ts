@@ -4,6 +4,7 @@ import { audit } from "../audit.js";
 import { prisma } from "../db.js";
 import { deleteSecret, storeSecret } from "../secrets.js";
 import { credsForDevice } from "../poll.js";
+import { scheduleDevicePoll } from "../scheduler.js";
 import { identify } from "../snmp.js";
 
 // NOC.1: SNMP device registration. Profile credentials go to the Secret store
@@ -131,6 +132,7 @@ export function deviceRoutes(app: FastifyInstance) {
       params: { address: device.address },
       ok: true,
     });
+    await scheduleDevicePoll(device.id);
     return device;
   });
 
@@ -143,6 +145,7 @@ export function deviceRoutes(app: FastifyInstance) {
     const device = await prisma.device.update({ where: { id }, data }).catch(() => null);
     if (!device) return reply.code(404).send({ error: "device not found" });
     await audit({ action: "device.update", target: device.name, params: parsed.data, ok: true });
+    await scheduleDevicePoll(id); // re-arms or clears its timer with enabled
     return device;
   });
 
@@ -152,6 +155,7 @@ export function deviceRoutes(app: FastifyInstance) {
     if (!device) return reply.code(404).send({ error: "device not found" });
     await prisma.device.delete({ where: { id } }); // interfaces cascade
     await audit({ action: "device.delete", target: device.name, ok: true });
+    await scheduleDevicePoll(id); // stops its timer
     return { ok: true };
   });
 
