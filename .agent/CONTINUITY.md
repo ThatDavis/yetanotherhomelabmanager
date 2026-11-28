@@ -206,7 +206,7 @@ Goal: single pane of glass — SNMP device monitoring, live topology map with pe
 |  |    ✓ Scheduler wiring: 60s staggered poll + rollup job
 |  |    ✓ Down alerting: device/interface state machine via notify module
 |  |    ✓ API: device detail + rate series endpoints |
-|  |    — UI: interface rate graphs on Devices page (SVG, uptime-graph pattern) |
+|  |    ✓ UI: interface rate graphs on Devices page (SVG, uptime-graph pattern) |
 |  |    — Tests + live hardware verification vs USW-Pro-24-PoE |
 | 2026-11-28 | Completed feature: SNMP foundation (NOC.1, PR #37, merged 2026-11-28). DoD 6 PASS / 1 WARN (no web component tests, matches convention). Hardware-verified vs USW-Pro-24-PoE (SNMPv3 SHA/AES): 53 interfaces, vendor inference, full ifTable/ifXTable walks. |
 | 2026-11-18 | Completed feature: Email job reports (M3.4, PR #35, CI green, merged 2026-11-18) — **Milestone 3 complete**. DoD all PASS (server 121/121, web 12/12, biome clean, no web changes); live-verified end-to-end (real job, dead SMTP → notify.report FAIL audited, job succeeded). |
