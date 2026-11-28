@@ -108,7 +108,9 @@ beforeAll(async () => {
 
 afterAll(async () => {
   setSessionFactoryForTest(null);
-  await prisma.interfaceSample.deleteMany({ where: { interface: { device: { name: { startsWith: PREFIX } } } } });
+  await prisma.interfaceSample.deleteMany({
+    where: { interface: { device: { name: { startsWith: PREFIX } } } },
+  });
   await prisma.deviceInterface.deleteMany({ where: { device: { name: { startsWith: PREFIX } } } });
   await prisma.webhook.deleteMany({ where: { name: { startsWith: PREFIX } } });
   await prisma.device.deleteMany({ where: { name: { startsWith: PREFIX } } });

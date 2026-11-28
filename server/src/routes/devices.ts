@@ -2,9 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { audit } from "../audit.js";
 import { prisma } from "../db.js";
-import { deleteSecret, storeSecret } from "../secrets.js";
 import { credsForDevice } from "../poll.js";
 import { scheduleDevicePoll } from "../scheduler.js";
+import { deleteSecret, storeSecret } from "../secrets.js";
 import { identify } from "../snmp.js";
 
 // NOC.1: SNMP device registration. Profile credentials go to the Secret store

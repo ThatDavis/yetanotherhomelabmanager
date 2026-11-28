@@ -40,7 +40,7 @@ export function counterDelta(prev: bigint, next: bigint, bits: 32 | 64): bigint 
   if (bits === 32) {
     const wrapped = next + (1n << 32n) - prev;
     // Wrap only plausible when the counter was near the top; otherwise reset.
-    if (wrapped >= 0n && prev > (1n << 31n)) return wrapped;
+    if (wrapped >= 0n && prev > 1n << 31n) return wrapped;
   }
   return null;
 }

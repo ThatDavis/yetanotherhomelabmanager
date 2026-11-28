@@ -321,16 +321,17 @@ export async function pollCounters(
     const statusMap = new Map<number, string>();
     for (const v of await subtree(session, POLL_COL.operStatus)) {
       const idx = Number(v.oid.slice(POLL_COL.operStatus.length + 1));
-      if (Number.isInteger(idx))
-        statusMap.set(idx, OPER_STATUS[valueText(v)] ?? valueText(v));
+      if (Number.isInteger(idx)) statusMap.set(idx, OPER_STATUS[valueText(v)] ?? valueText(v));
     }
     const indexes = new Set([...inMap.keys(), ...outMap.keys(), ...statusMap.keys()]);
-    const counters = [...indexes].sort((a, b) => a - b).map((ifIndex) => ({
-      ifIndex,
-      inOctets: inMap.get(ifIndex) ?? null,
-      outOctets: outMap.get(ifIndex) ?? null,
-      operStatus: statusMap.get(ifIndex) ?? "",
-    }));
+    const counters = [...indexes]
+      .sort((a, b) => a - b)
+      .map((ifIndex) => ({
+        ifIndex,
+        inOctets: inMap.get(ifIndex) ?? null,
+        outOctets: outMap.get(ifIndex) ?? null,
+        operStatus: statusMap.get(ifIndex) ?? "",
+      }));
     return { counters, bits };
   } finally {
     session.close();
