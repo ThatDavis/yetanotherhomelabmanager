@@ -201,7 +201,7 @@ Goal: single pane of glass — SNMP device monitoring, live topology map with pe
  (v2c get + walk); ✓ schema SnmpProfile/Device/DeviceInterface + migration; ✓ snmp.ts identify + vendor inference; ✓ /api/devices CRUD + TEST + IDENTIFY; ✓ Devices page; ✓ tests 6 new — server 127/127, web 12/12, biome clean; browser-verified (page, drawer, empty-state guidance) |
 | 2026-11-28 | NOC.1 real-hardware verification (USW-Pro-24-PoE @ 10.0.0.139, SNMPv3 authPriv SHA/AES — UniFi uses one password for both). Caught 2 bugs the wire responder missed: walk truncation (truthy feedCb return stops net-snmp walks; 53 ifaces → one 20-row batch, first column only) + empty vendor (UniFi reports Broadcom FASTPATH 4413, not 41112). Fixed: adapter extracted w/ void-returning feed callback, sysDescr vendor fallback; regression tests — server 130/130, web 12/12, biome clean. |
 | 2026-11-28 | Started feature: Polling + counters (NOC.2, Issue #38) on branch feature/38-polling-counters. Deep-plan validated same day: opt-in interface alerting, ifHC+32bit-fallback counters, reset=null rate, counters-not-rates storage, column-scoped walks. |
-|  |    — Schema: interface counter samples + rollup tiers |
+|  |    ✓ Schema: interface counter samples + rollup tiers |
 |  |    — device.poll step: ifHC octets + oper status, counter-wrap/delta math |
 |  |    — Scheduler wiring: 60s staggered poll + rollup job |
 |  |    — Down alerting: device/interface state machine via notify module |
