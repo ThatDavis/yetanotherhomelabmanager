@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import {
   type AlertsConfig,
+  api,
   type Device,
   type DeviceInterface,
   type SnmpProfileMeta,
