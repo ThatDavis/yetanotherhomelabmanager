@@ -207,7 +207,11 @@ Goal: single pane of glass — SNMP device monitoring, live topology map with pe
 |  |    ✓ Down alerting: device/interface state machine via notify module
 |  |    ✓ API: device detail + rate series endpoints |
 |  |    ✓ UI: interface rate graphs on Devices page (SVG, uptime-graph pattern) |
-|  |    — Tests + live hardware verification vs USW-Pro-24-PoE |
+|  |    ✓ Tests + live hardware verification vs USW-Pro-24-PoE |
+
+- 2026-11-28 — **Discovery: ifXTable column OIDs corrected by live hardware.** `POLL_COL.hcIn/hcOut` in snmp.ts initially pointed at `.10/.16`, which on the wire are ifHCOutOctets and ifPromiscuousMode — every port polled "in=real, out=constant 1". Correct layout (RFC 2233): ifHCInOctets=col 6, ifHCOutOctets=col 10; mocks and code both fixed. This is exactly why hardware verification gates the milestone: mock-and-mirror tests pass happily with wrong constants.
+- 2026-11-28 — Gotcha: `poll.test.ts`/`devices.test.ts` cleanup deletes all `snmp-profile-*` secrets and shares the dev DB. Manually-registered devices lose credentials next test run (polls fail "credentials unreadable"). Dev-only hazard; tests must stay scoped.
+- 2026-11-28 — NOC.2 hardware verification vs USW-Pro-24-PoE (SNMPv3 SHA/AES): device status up, 53 ifaces × 60s polls, rates both directions sane (port 1: in ~13–15Mbps / out ~5Mbps), 5m rollup buckets produced live, browser-verified Devices page (status column, MON toggles, throughput graph, drawer alert section) against real data via auth-disabled throwaway instance on :3100.
 | 2026-11-28 | Completed feature: SNMP foundation (NOC.1, PR #37, merged 2026-11-28). DoD 6 PASS / 1 WARN (no web component tests, matches convention). Hardware-verified vs USW-Pro-24-PoE (SNMPv3 SHA/AES): 53 interfaces, vendor inference, full ifTable/ifXTable walks. |
 | 2026-11-18 | Completed feature: Email job reports (M3.4, PR #35, CI green, merged 2026-11-18) — **Milestone 3 complete**. DoD all PASS (server 121/121, web 12/12, biome clean, no web changes); live-verified end-to-end (real job, dead SMTP → notify.report FAIL audited, job succeeded). |
 | 2026-11-18 | v Built: sendJobReport (notify.ts) — plain-text job report (subject [YAHLM] <kind> <status> — ok/total, failures first with output tails); hooked into finishJob for all kinds/triggers; reuses M2.3 toggle + env SMTP + transporter test seam; audited notify.report; 4 new tests (enabled/disabled/failure-shape/broken-transport) — server 121/121, web 12/12, biome clean; live-verified end-to-end (real job -> ECONNREFUSED audited, job still succeeded). |

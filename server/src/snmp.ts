@@ -263,8 +263,8 @@ export async function identify(
 // full-table walks (~18 columns × N) — a 53-port switch polls in 3 round
 // trips instead of ~950 varbinds.
 const POLL_COL = {
-  hcIn: "1.3.6.1.2.1.31.1.1.1.10", // ifHCInOctets (Counter64)
-  hcOut: "1.3.6.1.2.1.31.1.1.1.16", // ifHCOutOctets (Counter64)
+  hcIn: "1.3.6.1.2.1.31.1.1.1.6", // ifHCInOctets (Counter64)
+  hcOut: "1.3.6.1.2.1.31.1.1.1.10", // ifHCOutOctets (Counter64)
   in32: "1.3.6.1.2.1.2.2.1.10", // ifInOctets (Counter32)
   out32: "1.3.6.1.2.1.2.2.1.16", // ifOutOctets (Counter32)
   operStatus: "1.3.6.1.2.1.2.2.1.8", // ifOperStatus

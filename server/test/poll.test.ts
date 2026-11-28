@@ -12,8 +12,8 @@ const app = buildServer({ spaDir: "/nonexistent", auth: false });
 const PREFIX = "test-poll-";
 
 // Column OIDs under test (mirror src/snmp.ts POLL_COL).
-const HC_IN = "1.3.6.1.2.1.31.1.1.1.10";
-const HC_OUT = "1.3.6.1.2.1.31.1.1.1.16";
+const HC_IN = "1.3.6.1.2.1.31.1.1.1.6";
+const HC_OUT = "1.3.6.1.2.1.31.1.1.1.10";
 const IN32 = "1.3.6.1.2.1.2.2.1.10";
 const OUT32 = "1.3.6.1.2.1.2.2.1.16";
 const OPER = "1.3.6.1.2.1.2.2.1.8";
