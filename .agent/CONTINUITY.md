@@ -35,7 +35,7 @@ Goal: Scheduled updates with reboot orchestration, post-update verification, ema
 ### Milestone 6: NOC (In Progress)
 Goal: single pane of glass — SNMP device monitoring, live topology map with per-link rates, flows later (full breakdown in PLAN.md).
 - [x] NOC.1: SNMP foundation (Issue #36, branch feature/36-snmp-foundation)
-- [ ] NOC.2: Polling + counters (next)
+- [ ] NOC.2: Polling + counters (Issue #38, branch feature/38-polling-counters)
 
 ### Open Questions
 - [ ] Minimal Proxmox API token privilege set (resolve during M1)
@@ -43,6 +43,8 @@ Goal: single pane of glass — SNMP device monitoring, live topology map with pe
 - [ ] Restore-test scratch guest placement (before M4)
 
 ## [DECISIONS]
+
+- 2026-11-28: Deep-plan validated NOC.2 (polling + counters). Key decisions: interface alerting is OPT-IN via `DeviceInterface.monitored` (default off — a 53-port switch must never spam on access ports), using the device's channels (no per-interface channel pick); ifHC* 64-bit preferred with 32-bit wrap-aware fallback (mod 2³² delta — wraps in 34s at 100Mbps); counter RESET (negative delta) = null-rate interval, graphed as gap not spike; samples store counters not rates (delta/time at read); poll = column-scoped subtree walks (~53 varbinds) not full-table (~950); rollup before prune, idempotent per interface+tier+bucket, UTC buckets; graph ranges 24h/7d/30d; one createMany per device-poll.
 
 - 2026-11-18: M3.4 email job reports — report on EVERY completed job when the email channel is enabled (option A over scheduled-only / failures-only): one rule, zero new settings, heartbeat confirms nightly runs. Hook = the single finishJob choke point (all kinds/triggers); reuses M2.3 toggle + env SMTP; audited as notify.report; send failures never affect the job.
 - 2026-11-16: Deep-plan validated M3.7 (changelogs + CVE matching). Key decisions: CVE source = GitHub Security Advisories repo-scoped (app-level CVEs in the current..latest upgrade range) — NOT OSV (indexes packages, not image tags) and NOT trivy/grype (real scanning, ruled out for M7). UI states the limitation plainly ("app CVEs from the project's own advisories — not an OS-layer scan"). Image→repo mapping precedence: (1) OCI `org.opencontainers.image.source` label captured at scan time, (2) curated built-in map, (3) null → link-out (label-as-override, Renovate-style — no DB table). stacks.ts already has the semver-ish range math (versionKey/versionGreater) and tag-list cache pattern to reuse; GitHub token optional via Secret store (anon 60/hr → authenticated 5000/hr); 6h response cache like registryTags; failures degrade to hidden badges, never block updates.
@@ -198,6 +200,14 @@ Goal: single pane of glass — SNMP device monitoring, live topology map with pe
 |  |    ✓ net-snmp smoke test on Node 22|  |    ✓ wire-level verification vs independent responder (GET/GETNEXT/GETBULK); caught + fixed net-snmp v1-default bug; real-hardware probe deferred — no lab device has SNMP enabled yet |
  (v2c get + walk); ✓ schema SnmpProfile/Device/DeviceInterface + migration; ✓ snmp.ts identify + vendor inference; ✓ /api/devices CRUD + TEST + IDENTIFY; ✓ Devices page; ✓ tests 6 new — server 127/127, web 12/12, biome clean; browser-verified (page, drawer, empty-state guidance) |
 | 2026-11-28 | NOC.1 real-hardware verification (USW-Pro-24-PoE @ 10.0.0.139, SNMPv3 authPriv SHA/AES — UniFi uses one password for both). Caught 2 bugs the wire responder missed: walk truncation (truthy feedCb return stops net-snmp walks; 53 ifaces → one 20-row batch, first column only) + empty vendor (UniFi reports Broadcom FASTPATH 4413, not 41112). Fixed: adapter extracted w/ void-returning feed callback, sysDescr vendor fallback; regression tests — server 130/130, web 12/12, biome clean. |
+| 2026-11-28 | Started feature: Polling + counters (NOC.2, Issue #38) on branch feature/38-polling-counters. Deep-plan validated same day: opt-in interface alerting, ifHC+32bit-fallback counters, reset=null rate, counters-not-rates storage, column-scoped walks. |
+|  |    — Schema: interface counter samples + rollup tiers |
+|  |    — device.poll step: ifHC octets + oper status, counter-wrap/delta math |
+|  |    — Scheduler wiring: 60s staggered poll + rollup job |
+|  |    — Down alerting: device/interface state machine via notify module |
+|  |    — API: device detail + rate series endpoints |
+|  |    — UI: interface rate graphs on Devices page (SVG, uptime-graph pattern) |
+|  |    — Tests + live hardware verification vs USW-Pro-24-PoE |
 | 2026-11-28 | Completed feature: SNMP foundation (NOC.1, PR #37, merged 2026-11-28). DoD 6 PASS / 1 WARN (no web component tests, matches convention). Hardware-verified vs USW-Pro-24-PoE (SNMPv3 SHA/AES): 53 interfaces, vendor inference, full ifTable/ifXTable walks. |
 | 2026-11-18 | Completed feature: Email job reports (M3.4, PR #35, CI green, merged 2026-11-18) — **Milestone 3 complete**. DoD all PASS (server 121/121, web 12/12, biome clean, no web changes); live-verified end-to-end (real job, dead SMTP → notify.report FAIL audited, job succeeded). |
 | 2026-11-18 | v Built: sendJobReport (notify.ts) — plain-text job report (subject [YAHLM] <kind> <status> — ok/total, failures first with output tails); hooked into finishJob for all kinds/triggers; reuses M2.3 toggle + env SMTP + transporter test seam; audited notify.report; 4 new tests (enabled/disabled/failure-shape/broken-transport) — server 121/121, web 12/12, biome clean; live-verified end-to-end (real job -> ECONNREFUSED audited, job still succeeded). |
