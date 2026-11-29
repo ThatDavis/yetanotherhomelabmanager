@@ -41,10 +41,10 @@
 - [x] **M3.4: Email reports after jobs complete** (Issue #34, branch `feature/34-email-job-reports`, PR #35) — report on every completed job via M2.3 email channel; see docs/SPEC.md §Milestone 3 — **Milestone 3 complete (2026-11-18)**
 
 ### Milestone 6: NOC (network monitoring + topology)
-**Status:** In Progress (deep-plan validated 2026-11-15; NOC.1 merged 2026-11-28, NOC.2 next)
+**Status:** In Progress (deep-plan validated 2026-11-15; NOC.1 + NOC.2 merged 2026-11-28, NOC.3 next)
 Goal: single pane of glass — SNMP device monitoring, live topology map with per-link rates, later per-conversation flows; homelab-first, SMB-extensible data model (nullable siteId, scoped SNMP profiles), no multi-user UI.
 - [x] **NOC.1: SNMP foundation** (Issue #36, branch `feature/36-snmp-foundation`, PR #37 merged 2026-11-28) — done; — SnmpProfile (v2c/v3, creds in Secret store) + Device/Interface models, device.identify step, Devices page with TEST; targets: UniFi, OPNsense/pfSense, Cisco Catalyst, MikroTik (net-snmp npm lib)
-- [~] **NOC.2: Polling + counters** (Issue #38, branch `feature/38-polling-counters`) — in progress; — device.poll 60s staggered, HC counter rollup (1m/48h → 5m/30d → 1h/1y), interface rate graphs, device/interface down alerting via existing notify module
+- [x] **NOC.2: Polling + counters** (Issue #38, branch `feature/38-polling-counters`, PR #39 merged 2026-11-28) — done; — device.poll 60s staggered, HC counter rollup (1m/48h → 5m/30d → 1h/1y), interface rate graphs, device/interface down alerting via existing notify module; hardware verification caught the ifXTable column OID bug (cols 6/10, RFC 2233)
 - [ ] **NOC.3: Topology + Map** — device.topology (LLDP-MIB lldpRemTable + Cisco CDP cdpCacheTable, 5-min walk), ghost nodes for unmanaged neighbors, manual links, Map page (edge width/color = utilization, edge/device drawers)
 - [ ] **NOC.4: UniFi controller topology spike + vendor MIB cards** — timeboxed spike on unofficial controller API (UniFi exposes no lldpRemTable via SNMP); integrate if stable; Synology/TrueNAS/UPS vendor-MIB data cards
 - [ ] **NOC.5: Flows (per-conversation)** — collector sidecar (nfacctd/goflow2 → JSON → bounded 5-min top-N Postgres rollup; Akvorado documented as SMB path), Flows page (top talkers, who-talked-to-X search), map heat overlay; exporters: UniFi gateway IPFIX (native 9.1+), OPNsense/pfSense, MikroTik; sFlow from ICX/Omada/Netgear
