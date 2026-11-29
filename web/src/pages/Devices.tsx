@@ -103,6 +103,7 @@ export function Devices() {
           <table className="w-full border-collapse font-mono text-sm">
             <thead>
               <tr className="micro-label border-b border-surface1 text-left">
+                <th className="py-2 pr-2 font-normal" />
                 <th className="py-2 pr-4 font-normal">NAME</th>
                 <th className="py-2 pr-4 font-normal">ADDRESS</th>
                 <th className="py-2 pr-4 font-normal">STATUS</th>
@@ -179,6 +180,16 @@ function DeviceRow({
   return (
     <>
       <tr className="border-b border-surface0 text-subtext1">
+        <td className="py-2 pr-2">
+          <button
+            type="button"
+            onClick={onToggle}
+            title={expanded ? "collapse interfaces" : "expand interfaces"}
+            className="text-sapphire hover:text-text"
+          >
+            {expanded ? "▾" : "▸"}
+          </button>
+        </td>
         <td className="py-2 pr-4 text-text">{device.name}</td>
         <td className="py-2 pr-4">{device.address}</td>
         <td className="py-2 pr-4">
@@ -225,16 +236,13 @@ function DeviceRow({
             >
               REMOVE
             </button>
-            <button type="button" onClick={onToggle} className="text-subtext0 hover:text-text">
-              {expanded ? "▾" : "▸"}
-            </button>
           </div>
           {note && <div className="mt-1 text-xs text-subtext0">{note}</div>}
         </td>
       </tr>
       {expanded && (
         <tr className="border-b border-surface0">
-          <td colSpan={8} className="py-2">
+          <td colSpan={9} className="py-2">
             <div className="border border-surface0 bg-crust/40 px-3 py-2 font-mono text-xs">
               {device.sysDescr && (
                 <div className="pb-1 text-subtext1">
