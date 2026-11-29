@@ -9,7 +9,7 @@ import { prisma } from "./db.js";
 // as notify.fail and swallowed. Callers await this only for ordering.
 
 export type Alert = {
-  source: "target" | "node"; // what transitioned
+  source: "target" | "node" | "device" | "interface"; // what transitioned
   name: string;
   from: string; // previous status
   to: string; // new status

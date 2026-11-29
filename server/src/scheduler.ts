@@ -1,7 +1,8 @@
 import { prisma } from "./db.js";
 import { enqueueUpdateJob } from "./jobs.js";
+import { rollupAndPrune } from "./poll.js";
 import { osCheck, stacksScan } from "./stacks.js";
-import { nodeTest, pingCheck } from "./steps.js";
+import { devicePoll, nodeTest, pingCheck } from "./steps.js";
 
 // In-process, DB-driven check scheduler. One staggered timer per enabled
 // target; rescheduled after every tick and after any target CRUD.
@@ -9,10 +10,13 @@ import { nodeTest, pingCheck } from "./steps.js";
 // Started explicitly from the server entry point (never in tests).
 
 const timers = new Map<string, NodeJS.Timeout>();
+const deviceTimers = new Map<string, NodeJS.Timeout>();
 let pruneTimer: NodeJS.Timeout | null = null;
 let nodeTimer: NodeJS.Timeout | null = null;
 let updateTimer: NodeJS.Timeout | null = null;
 let nightlyTimer: NodeJS.Timeout | null = null;
+let rollupTimer: NodeJS.Timeout | null = null;
+let running = false; // startScheduler has run — reschedule hooks are no-ops in tests
 
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000; // hourly
@@ -20,6 +24,8 @@ const NODE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const UPDATE_TICK_MS = 30 * 1000; // 30 seconds
 const NIGHTLY_TICK_MS = 30 * 60 * 1000; // 30 minutes
 const NIGHTLY_HOUR = 3; // 03:00–03:59 server-local
+const DEVICE_POLL_INTERVAL_MS = 60 * 1000; // NOC.2: 60s counter poll
+const ROLLUP_INTERVAL_MS = 5 * 60 * 1000; // samples → buckets, then prune
 let updateTickRunning = false;
 let lastNightlyDate = "";
 
@@ -45,9 +51,34 @@ export async function scheduleTarget(targetId: string): Promise<void> {
   if (target?.enabled) schedule(target, 0); // first check immediately
 }
 
+async function deviceTick(deviceId: string): Promise<void> {
+  const device = await prisma.device.findUnique({ where: { id: deviceId } });
+  if (!device?.enabled) return;
+  await devicePoll(device);
+  scheduleDeviceTimer(device, DEVICE_POLL_INTERVAL_MS);
+}
+
+function scheduleDeviceTimer(device: { id: string }, delayMs: number): void {
+  clearTimeout(deviceTimers.get(device.id));
+  const timer = setTimeout(() => void deviceTick(device.id), delayMs);
+  timer.unref();
+  deviceTimers.set(device.id, timer);
+}
+
+/** (Re)schedule one device, e.g. after CRUD. Clears its timer when disabled/deleted. */
+export async function scheduleDevicePoll(deviceId: string): Promise<void> {
+  if (!running) return; // scheduler not started (tests): no surprise background polls
+  clearTimeout(deviceTimers.get(deviceId));
+  deviceTimers.delete(deviceId);
+  const device = await prisma.device.findUnique({ where: { id: deviceId } });
+  if (device?.enabled) scheduleDeviceTimer(device, 0); // first poll immediately
+}
+
 export async function startScheduler(): Promise<void> {
   const targets = await prisma.pingTarget.findMany({ where: { enabled: true } });
   targets.forEach((t, i) => void schedule(t, i * 2000)); // stagger startup probes
+  const devices = await prisma.device.findMany({ where: { enabled: true } });
+  devices.forEach((d, i) => void scheduleDeviceTimer(d, i * 2000)); // stagger startup polls
   pruneTimer = setInterval(pruneOldResults, PRUNE_INTERVAL_MS);
   pruneTimer.unref();
   nodeTimer = setInterval(checkAllNodes, NODE_CHECK_INTERVAL_MS);
@@ -60,6 +91,9 @@ export async function startScheduler(): Promise<void> {
     if (new Date().getHours() === NIGHTLY_HOUR) void runNightlyScans();
   }, NIGHTLY_TICK_MS);
   nightlyTimer.unref();
+  rollupTimer = setInterval(() => void rollupAndPrune(), ROLLUP_INTERVAL_MS);
+  rollupTimer.unref();
+  running = true;
 }
 
 // Nightly inventory (M3.6): every host gets a stack scan; hosts in an
@@ -114,14 +148,19 @@ async function checkAllNodes(): Promise<void> {
 export function stopScheduler(): void {
   for (const timer of timers.values()) clearTimeout(timer);
   timers.clear();
+  for (const timer of deviceTimers.values()) clearTimeout(timer);
+  deviceTimers.clear();
   clearInterval(pruneTimer ?? undefined);
   clearInterval(nodeTimer ?? undefined);
   clearInterval(updateTimer ?? undefined);
   clearInterval(nightlyTimer ?? undefined);
+  clearInterval(rollupTimer ?? undefined);
   pruneTimer = null;
   nodeTimer = null;
   updateTimer = null;
   nightlyTimer = null;
+  rollupTimer = null;
+  running = false;
 }
 
 async function pruneOldResults(): Promise<void> {

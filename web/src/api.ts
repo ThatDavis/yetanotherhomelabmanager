@@ -68,7 +68,11 @@ export type DeviceInterface = {
   speedBps: string; // BigInt serialized
   mac: string;
   operStatus: string;
+  monitored: boolean;
 };
+
+export type RatePoint = { at: string; inBps: number | null; outBps: number | null };
+export type RatesResponse = { range: string; granularity: string; points: RatePoint[] };
 
 export type Device = {
   id: string;
@@ -82,6 +86,13 @@ export type Device = {
   vendor: string;
   lastSeenAt: string | null;
   interfaceCount: number;
+  // NOC.2 poll + alert settings (webhooks only on the detail endpoint)
+  enabled: boolean;
+  status: string;
+  notify: boolean;
+  notifyEmail: boolean;
+  alertAfter: number;
+  webhooks?: Webhook[];
 };
 
 export type AgentIpsData = { guests: { vmid: number; name: string; addresses: string[] }[] };

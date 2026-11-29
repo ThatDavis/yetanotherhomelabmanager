@@ -1,7 +1,14 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { api, type Device, type DeviceInterface, type SnmpProfileMeta } from "../api";
+import {
+  type AlertsConfig,
+  api,
+  type Device,
+  type DeviceInterface,
+  type SnmpProfileMeta,
+} from "../api";
 import { Drawer } from "../components/Drawer";
 import { Panel } from "../components/Panel";
+import { RateGraph } from "../components/RateGraph";
 import { StatusBadge } from "../components/StatusBadge";
 
 // NOC.1: SNMP device registration. Devices are identified live (TEST / IDENTIFY);
@@ -96,8 +103,10 @@ export function Devices() {
           <table className="w-full border-collapse font-mono text-sm">
             <thead>
               <tr className="micro-label border-b border-surface1 text-left">
+                <th className="py-2 pr-2 font-normal" />
                 <th className="py-2 pr-4 font-normal">NAME</th>
                 <th className="py-2 pr-4 font-normal">ADDRESS</th>
+                <th className="py-2 pr-4 font-normal">STATUS</th>
                 <th className="py-2 pr-4 font-normal">VENDOR</th>
                 <th className="py-2 pr-4 font-normal">PROFILE</th>
                 <th className="py-2 pr-4 font-normal">INTERFACES</th>
@@ -171,8 +180,30 @@ function DeviceRow({
   return (
     <>
       <tr className="border-b border-surface0 text-subtext1">
+        <td className="py-2 pr-2">
+          <button
+            type="button"
+            onClick={onToggle}
+            title={expanded ? "collapse interfaces" : "expand interfaces"}
+            className="text-sapphire hover:text-text"
+          >
+            {expanded ? "▾" : "▸"}
+          </button>
+        </td>
         <td className="py-2 pr-4 text-text">{device.name}</td>
         <td className="py-2 pr-4">{device.address}</td>
+        <td className="py-2 pr-4">
+          {device.enabled ? (
+            <StatusBadge
+              status={
+                device.status === "up" ? "ok" : device.status === "down" ? "error" : "unknown"
+              }
+              label={device.status.toUpperCase()}
+            />
+          ) : (
+            <StatusBadge status="unknown" label="POLL OFF" />
+          )}
+        </td>
         <td className="py-2 pr-4">
           {device.vendor ? (
             <StatusBadge status="ok" label={device.vendor.toUpperCase()} />
@@ -205,16 +236,13 @@ function DeviceRow({
             >
               REMOVE
             </button>
-            <button type="button" onClick={onToggle} className="text-subtext0 hover:text-text">
-              {expanded ? "▾" : "▸"}
-            </button>
           </div>
           {note && <div className="mt-1 text-xs text-subtext0">{note}</div>}
         </td>
       </tr>
       {expanded && (
         <tr className="border-b border-surface0">
-          <td colSpan={7} className="py-2">
+          <td colSpan={9} className="py-2">
             <div className="border border-surface0 bg-crust/40 px-3 py-2 font-mono text-xs">
               {device.sysDescr && (
                 <div className="pb-1 text-subtext1">
@@ -227,23 +255,72 @@ function DeviceRow({
                 <div className="text-subtext0">no interfaces — run IDENTIFY</div>
               )}
               {interfaces?.map((i) => (
-                <div key={i.id} className="flex gap-3 py-0.5">
-                  <span className="text-text">{i.name}</span>
-                  {i.alias && <span className="text-subtext1">{i.alias}</span>}
-                  <span className="text-subtext0">{i.mac || "—"}</span>
-                  <span className="text-subtext0">
-                    {i.speedBps !== "0" ? `${Number(i.speedBps) / 1e9}G` : ""}
-                  </span>
-                  <span className={i.operStatus === "up" ? "text-status-ok" : "text-subtext0"}>
-                    {i.operStatus}
-                  </span>
-                </div>
+                <InterfaceRow
+                  key={i.id}
+                  deviceId={device.id}
+                  iface={i}
+                  onToggleMonitored={async () => {
+                    const updated = await api<DeviceInterface>(
+                      `/devices/${device.id}/interfaces/${i.id}`,
+                      { method: "PATCH", body: JSON.stringify({ monitored: !i.monitored }) },
+                    );
+                    setInterfaces(
+                      (prev) =>
+                        prev?.map((p) =>
+                          p.id === i.id ? { ...p, monitored: updated.monitored } : p,
+                        ) ?? null,
+                    );
+                  }}
+                />
               ))}
             </div>
           </td>
         </tr>
       )}
     </>
+  );
+}
+
+function InterfaceRow({
+  deviceId,
+  iface,
+  onToggleMonitored,
+}: {
+  deviceId: string;
+  iface: DeviceInterface;
+  onToggleMonitored: () => Promise<void>;
+}) {
+  const [graphOpen, setGraphOpen] = useState(false);
+  return (
+    <div className="py-0.5">
+      <div className="flex gap-3">
+        <span className="text-text">{iface.name}</span>
+        {iface.alias && <span className="text-subtext1">{iface.alias}</span>}
+        <span className="text-subtext0">{iface.mac || "—"}</span>
+        <span className="text-subtext0">
+          {iface.speedBps !== "0" ? `${Number(iface.speedBps) / 1e9}G` : ""}
+        </span>
+        <span className={iface.operStatus === "up" ? "text-status-ok" : "text-subtext0"}>
+          {iface.operStatus}
+        </span>
+        <button
+          type="button"
+          onClick={() => void onToggleMonitored()}
+          title="alert when this interface goes down"
+          className={iface.monitored ? "text-status-warn" : "text-subtext0 hover:text-text"}
+        >
+          MON
+        </button>
+        <button
+          type="button"
+          onClick={() => setGraphOpen(!graphOpen)}
+          className="text-subtext0 hover:text-text"
+        >
+          {graphOpen ? "▾" : "▸"}
+        </button>
+      </div>
+      {graphOpen && <RateGraph deviceId={deviceId} interfaceId={iface.id} />}
+    </div>
   );
 }
 
@@ -263,6 +340,12 @@ function DeviceDrawer({
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [profileId, setProfileId] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [notify, setNotify] = useState(false);
+  const [notifyEmail, setNotifyEmail] = useState(false);
+  const [alertAfter, setAlertAfter] = useState("3");
+  const [webhookIds, setWebhookIds] = useState<string[]>([]);
+  const [allWebhooks, setAllWebhooks] = useState<{ id: string; name: string }[]>([]);
   const [newProfile, setNewProfile] = useState(false);
   const [pName, setPName] = useState("");
   const [pVersion, setPVersion] = useState<"v2c" | "v3">("v2c");
@@ -280,8 +363,21 @@ function DeviceDrawer({
     setName(device?.name ?? "");
     setAddress(device?.address ?? "");
     setProfileId(device?.profileId ?? profiles[0]?.id ?? "");
+    setEnabled(device?.enabled ?? true);
+    setNotify(device?.notify ?? false);
+    setNotifyEmail(device?.notifyEmail ?? false);
+    setAlertAfter(String(device?.alertAfter ?? 3));
+    setWebhookIds(device?.webhooks?.map((w) => w.id) ?? []);
     setNewProfile(profiles.length === 0);
     setError(null);
+    api<AlertsConfig>("/alerts")
+      .then((c) => setAllWebhooks(c.webhooks))
+      .catch(() => {});
+    // list rows don't carry webhooks — the detail does; never wipe selections on save
+    if (device)
+      api<Device>(`/devices/${device.id}`)
+        .then((d) => setWebhookIds(d.webhooks?.map((w) => w.id) ?? []))
+        .catch(() => {});
   }, [open, device, profiles]);
 
   const submit = async (e: FormEvent) => {
@@ -314,7 +410,16 @@ function DeviceDrawer({
       if (device) {
         await api(`/devices/${device.id}`, {
           method: "PUT",
-          body: JSON.stringify({ name, address, profileId: pid }),
+          body: JSON.stringify({
+            name,
+            address,
+            profileId: pid,
+            enabled,
+            notify,
+            notifyEmail,
+            alertAfter: Number(alertAfter),
+            webhookIds,
+          }),
         });
       } else {
         await api("/devices", {
@@ -479,6 +584,73 @@ function DeviceDrawer({
             )}
             <p className="font-mono text-xs text-subtext0/70">
               Credentials are stored encrypted in the Secret store, never in the device tables.
+            </p>
+          </div>
+        )}
+
+        {device && (
+          <div className="flex flex-col gap-2 border border-surface0 p-3">
+            <span className="micro-label">POLLING + ALERTS (NOC.2)</span>
+            <label className="flex items-center gap-2 font-mono text-xs text-subtext1">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+              />
+              poll every 60s (interface counters + status)
+            </label>
+            <label className="flex items-center gap-2 font-mono text-xs text-subtext1">
+              <input
+                type="checkbox"
+                checked={notify}
+                onChange={(e) => setNotify(e.target.checked)}
+              />
+              alert when device goes down / recovers
+            </label>
+            <label className="flex items-center gap-2 font-mono text-xs text-subtext1">
+              <input
+                type="checkbox"
+                checked={notifyEmail}
+                onChange={(e) => setNotifyEmail(e.target.checked)}
+              />
+              include email channel
+            </label>
+            <label className="font-mono text-xs text-subtext0">
+              FAILURES BEFORE DOWN/ALERT
+              <input
+                className={input}
+                type="number"
+                min={1}
+                value={alertAfter}
+                onChange={(e) => setAlertAfter(e.target.value)}
+              />
+            </label>
+            {allWebhooks.length > 0 && (
+              <div className="flex flex-col gap-1">
+                <span className="micro-label">WEBHOOKS</span>
+                {allWebhooks.map((w) => (
+                  <label
+                    key={w.id}
+                    className="flex items-center gap-2 font-mono text-xs text-subtext1"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={webhookIds.includes(w.id)}
+                      onChange={(e) =>
+                        setWebhookIds(
+                          e.target.checked
+                            ? [...webhookIds, w.id]
+                            : webhookIds.filter((id) => id !== w.id),
+                        )
+                      }
+                    />
+                    {w.name || w.id}
+                  </label>
+                ))}
+              </div>
+            )}
+            <p className="font-mono text-xs text-subtext0/70">
+              Interface down alerts: use MON on an interface row (uses these channels).
             </p>
           </div>
         )}

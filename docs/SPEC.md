@@ -159,6 +159,16 @@ Yet Another Home Lab Manager (YAHLM) is a single-operator web application for ma
 - [x] Devices page under MONITOR: list, add/edit drawer with inline profile creation (v2c community or v3 authPriv), TEST/IDENTIFY actions, expandable interface view; empty state guides SNMP enablement (off by default on UniFi/MikroTik/TP-Link)
 - [x] Tests green (vendor inference, creds isolation, TEST ok/fail audited, identify persists interface rows, profile-in-use delete blocked)
 
+#### Feature: Polling + counters (NOC.2)
+**Description:** Poll every enabled device on a staggered 60s schedule (rides the ping scheduler pattern) for interface octet counters + operStatus — ifHC* 64-bit preferred, 32-bit fallback with wrap-aware delta. Samples persist as `InterfaceSample` rows (counters, not rates); rates are delta/time at read. Counter reset (negative delta) yields a null-rate interval, graphed as a gap. Rollup ticks 1m→5m at 48h and 5m→1h at 30d, prunes 1h at 1y; rollup runs before prune and is idempotent per interface+tier+bucket. Device-down alerting mirrors PingTarget (status/consecutiveFailures/alertAfter, per-device channels); interface up→down alerts only where `DeviceInterface.monitored` is set (opt-in, default off), using the device's channels. Devices page gains per-interface in/out rate graphs (24h/7d/30d) + MONITOR toggle. Bucket times UTC.
+**Acceptance Criteria:**
+- [ ] Every enabled device polled every 60s, staggered; samples persisted — verified live against real hardware (≥5 min of samples)
+- [ ] Rate API returns correct bytes/sec — fixture tests cover normal delta, counter reset (null), 32-bit wrap
+- [ ] Rollup 1m→5m at 48h, 5m→1h at 30d, 1h pruned at 1y; rollup-before-prune; idempotent re-run
+- [ ] Device down after alertAfter consecutive failures alerts via device channels; recovery alerts; interface alerts only when monitored (mock-verified)
+- [ ] Devices page: per-interface in/out rate graphs, MONITOR toggle, status — browser-verified with real data
+- [ ] Server + web suites green, biome clean from repo root
+
 ---
 
 ## Future Milestones

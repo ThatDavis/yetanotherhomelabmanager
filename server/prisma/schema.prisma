@@ -178,6 +178,7 @@ model Webhook {
   updatedAt DateTime @updatedAt
 
   targets PingTarget[]
+  devices Device[]
 }
 
 // Simple key-value app settings (value is a string, "true"/"false" for flags).
@@ -277,6 +278,14 @@ model Device {
   sysName     String    @default("")
   vendor      String    @default("")
   lastSeenAt  DateTime?
+  // NOC.2 polling + down-alerting (mirrors PingTarget semantics).
+  enabled             Boolean  @default(true) // poll toggle
+  status              String   @default("unknown") // unknown | up | down
+  consecutiveFailures Int      @default(0)
+  alertAfter          Int      @default(3)
+  notify              Boolean  @default(false)
+  notifyEmail         Boolean  @default(false)
+  webhooks            Webhook[]
   interfaces  DeviceInterface[]
   createdAt   DateTime  @default(now())
 
@@ -294,6 +303,38 @@ model DeviceInterface {
   speedBps    BigInt  @default(0) // ifHighSpeed * 1e6, else ifSpeed
   mac         String  @default("")
   operStatus  String  @default("") // up | down | testing | unknown
+  monitored   Boolean @default(false) // NOC.2: alert on up→down (opt-in)
+  samples     InterfaceSample[]
+  buckets     InterfaceRateBucket[]
 
   @@unique([deviceId, ifIndex])
+}
+
+// Raw per-poll counters (NOC.2, ~1m cadence, 48h retention). Counters, not
+// rates — rates are delta/time at read; negative delta = counter reset = null.
+model InterfaceSample {
+  id          String   @id @default(cuid())
+  interfaceId String
+  interface   DeviceInterface @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
+  at          DateTime @default(now())
+  inOctets    BigInt
+  outOctets   BigInt
+  operStatus  String   @default("")
+  bits        Int      @default(64) // counter width served by the agent: 64 (ifHC*) or 32 (wrap-aware delta)
+
+  @@index([interfaceId, at])
+}
+
+// Rolled-up average rates per UTC bucket (NOC.2). tierMin 5 (30d retention)
+// or 60 (1y). Idempotent per interface+tier+bucket; rollup runs before prune.
+model InterfaceRateBucket {
+  id          String   @id @default(cuid())
+  interfaceId String
+  interface   DeviceInterface @relation(fields: [interfaceId], references: [id], onDelete: Cascade)
+  tierMin     Int // 5 | 60
+  bucketAt    DateTime
+  avgInBps    Float
+  avgOutBps   Float
+
+  @@unique([interfaceId, tierMin, bucketAt])
 }
